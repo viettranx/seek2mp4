@@ -310,11 +310,12 @@ function parseMp4VideoTrack(input) {
       if (keys.length > 0) videoTrack = describe(samples, keys, endUs / 1e6);
       return;
     }
+    // The count comes from the file: a few bytes must not be able to ask for gigabytes of memory.
+    if (uniformSize !== 0 ? sampleCount * uniformSize > source.length : stsz[0] + 12 + sampleCount * 4 > stsz[1]) return;
     const sizes = new Uint32Array(sampleCount);
     if (uniformSize !== 0) {
       sizes.fill(uniformSize);
     } else {
-      if (stsz[0] + 12 + sampleCount * 4 > stsz[1]) return;
       for (let i = 0; i < sampleCount; i++) sizes[i] = dv.getUint32(stsz[0] + 12 + i * 4);
     }
 
@@ -444,7 +445,7 @@ async function readMediaBytes(urlStr) {
   if (/^file:/i.test(urlStr)) {
     // Through Node only for a local page, never a network share (local-files.cjs); a web page gets
     // nothing, as Chromium would give it.
-    const file = readableLocalPath(typeof window === 'undefined' ? null : window, urlStr);
+    const file = readableLocalPath(typeof window === 'undefined' ? null : window, urlStr, 'load');
     if (!file) return null;
     try {
       return require('node:fs').readFileSync(file);
@@ -469,7 +470,7 @@ async function openVideoTrack(url) {
   if (known) return { found: true, track: known };
   let source = null;
   if (/^file:/i.test(url)) {
-    const file = readableLocalPath(typeof window === 'undefined' ? null : window, url);
+    const file = readableLocalPath(typeof window === 'undefined' ? null : window, url, 'load');
     if (file) { try { source = fromFile(file); } catch { /* not there */ } }
   } else {
     const bytes = await readMediaBytes(url);
@@ -1196,7 +1197,7 @@ async function createNativeD3D11VideoDriver(videoEl, srcUrl) {
   const eligible = isNativeD3D11VideoEligible(videoEl);
   if (hidden) hideUntilDriven(videoEl);
   if (!eligible) return null;
-  const winPath = readableLocalPath(window, new URL(srcUrl, window.location.href).href) && fileUrlToWinPath(srcUrl);
+  const winPath = readableLocalPath(window, new URL(srcUrl, window.location.href).href, 'load') && fileUrlToWinPath(srcUrl);
   if (!winPath || isNetworkPath(winPath) || !/\.(mp4|m4v|mov)$/i.test(winPath)) return null;
   try { if (!isPlainMp4(winPath)) return null; } catch { return null; }
   const r = videoEl.getBoundingClientRect();
@@ -1293,7 +1294,8 @@ async function createNativeVideoDriver(videoEl) {
 
 // Drives a Remotion bundle the way @remotion/renderer does: evaluate the compositions, pick one,
 // switch the bundle to composition mode with its resolved props, then per frame call
-// remotion_setFrame(frame, composition, attempt) and wait until every delayRender() is released.
+// remotion_setFrame() and wait until every delayRender() is released. It takes
+// (frame, composition, attempt) up to Remotion 4.0.551 and one object from 4.0.552 on.
 // Needs the globals page-hosts.cjs sets before the bundle runs.
 function installRemotionAdapter(opts, remotionOpts) {
   if (window.__seek2mp4RemotionInstall) return window.__seek2mp4RemotionInstall;
@@ -1356,18 +1358,37 @@ function installRemotionAdapter(opts, remotionOpts) {
     });
     // Composition mode mounts asynchronously (React): wait until its timeline has replaced the
     // evaluation-mode frame setter, then until its delayRender() handles are released.
+    // Older bundles (seen with Remotion 4.0.540) use the same root component in both modes, so React
+    // keeps the timeline and its setter; there, the composition inside #remotion-canvas is the sign.
+    const mounted = () => {
+      const canvas = document.getElementById('remotion-canvas');
+      return !!canvas && canvas.hasChildNodes();
+    };
     const mountDeadline = Date.now() + 30000;
-    while (typeof window.remotion_setFrame !== 'function' || window.remotion_setFrame === evaluationSetFrame) {
+    while (typeof window.remotion_setFrame !== 'function' || (window.remotion_setFrame === evaluationSetFrame && !mounted())) {
       if (Date.now() > mountDeadline) throw new Error(`Remotion composition "${id}" did not mount within 30 s.`);
       await new Promise((r) => setTimeout(r, 2));
     }
     await ready(`mounting composition "${id}"`);
+    const version = /^(\d+)\.(\d+)\.(\d+)/.exec(String(window.remotion_version || ''));
+    const setFrameTakesObject = version
+      ? (version[1] - 4 || version[2] - 0 || version[3] - 552) >= 0
+      : window.remotion_setFrame.length < 2;
+    // In that form, asking for the frame that is already shown does nothing, so frame 0 would be captured
+    // before its first animation frame.
+    if (setFrameTakesObject) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Remotion composition "${id}" got no animation frame within 30 s.`)), 30000);
+        requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+      });
+    }
     if (typeof window.remotion_setMediaEnabled === 'function') window.remotion_setMediaEnabled(true, false);
     const last = meta.durationInFrames - 1;
     window.seek = (t) => {
       const f = Math.min(last, Math.max(0, Math.floor((Number(t) || 0) * meta.fps + 1e-6)));
       document.body.style.background = 'black'; // as @remotion/renderer does before each capture
-      window.remotion_setFrame(f, id, 1);
+      if (setFrameTakesObject) window.remotion_setFrame({ frame: f, videoEnabled: true, audioEnabled: false, attempt: 1 });
+      else window.remotion_setFrame(f, id, 1);
       return window.__seek2mp4RemotionSettled(`rendering frame ${f} of "${id}"`);
     };
     return { installed: true, driver: `remotion(${id})`, destroy: () => {} };
