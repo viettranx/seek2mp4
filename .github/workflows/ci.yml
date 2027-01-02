@@ -118,16 +118,37 @@ jobs:
           PATH="/usr/lib/llvm-18/bin:$PATH" node scripts/build-cpu-wasm.mjs
           git diff --exit-code --stat -- electron/cpu-pack.wasm || { echo "::error file=electron/cpu-pack.wasm::Not what native/cpu-pack/pack.c compiles to with clang 18"; exit 1; }
 
+  # Users build native/arc themselves, so no other job would notice that it stopped compiling. The shader in
+  # stillhash.spv.h is machine code that nobody can read in a review: it has to be what stillhash.comp compiles to.
+  arc:
+    name: native/arc compiles, and its shader is what the source makes
+    needs: [plan, docs]
+    if: ${{ !cancelled() && needs.plan.outputs.publish != 'true' && needs.docs.outputs.only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libva-dev libdrm-dev libvulkan-dev glslang-tools spirv-tools
+      - run: CC='cc -Werror' bash native/arc/build.sh shim
+      - run: node scripts/check-spirv.mjs native/arc/stillhash.comp native/arc/stillhash.spv.h
+
   result:
     name: CI result
-    needs: [plan, docs, test, wasm]
+    needs: [plan, docs, test, wasm, arc]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
-          RESULTS: ${{ needs.test.result }} ${{ needs.wasm.result }}
+          RESULTS: ${{ needs.test.result }} ${{ needs.wasm.result }} ${{ needs.arc.result }}
           SKIP: ${{ needs.docs.outputs.only == 'true' || needs.plan.outputs.publish == 'true' }}
         run: |
-          echo "test, wasm: $RESULTS; nothing to test: $SKIP"
-          [ "$RESULTS" = "success success" ] || { [ "$SKIP" = "true" ] && [ "$RESULTS" = "skipped skipped" ]; }
+          echo "test, wasm, arc: $RESULTS; nothing to test: $SKIP"
+          [ "$RESULTS" = "success success success" ] || { [ "$SKIP" = "true" ] && [ "$RESULTS" = "skipped skipped skipped" ]; }
