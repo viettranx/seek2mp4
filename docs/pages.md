@@ -121,7 +121,7 @@ seek2mp4 drives the bundle the way `@remotion/renderer` does: it sets the render
 
 - `--composition <id>` picks the composition; it can be left out when the bundle has only one. `--props <json|file.json>` sets input props (merged over `defaultProps`, like `remotion render --props`). API: `remotion: { composition, props }`.
 - `--width`/`--height` must match the composition; the error message gives its size, fps and frame count. `--fps` may differ: output frame `t` shows composition frame `floor(t * compositionFps)`.
-- Checked against `npx remotion render` on the HelloWorld template (Remotion 4.0.550): every frame matches the same composition frame. State set in effects, `useDeferredValue` and slow components were checked with React 18.3 and 19.2. Remotion's headless Chrome draws generic `monospace` text in Courier New, seek2mp4 (like desktop Chrome) in Consolas.
+- Checked against `npx remotion render` on the HelloWorld template (Remotion 4.0.550): every frame matches the same composition frame. Bundles made with 4.0.540, 4.0.550 and 4.0.553 show the right frame too; `remotion_setFrame()` takes other arguments from 4.0.552 on. State set in effects, `useDeferredValue` and slow components were checked with React 18.3 and 19.2. Remotion's headless Chrome draws generic `monospace` text in Courier New, seek2mp4 (like desktop Chrome) in Consolas.
 - Not supported: `<OffthreadVideo>` (it needs Remotion's frame server) and page audio. `staticFile()` assets load from `file://`, which covers images and fonts but not `fetch()`. For an `http(s)` entry, pass `--seek remotion`: auto-detection reads the local `index.html`.
 
 ### HyperFrames

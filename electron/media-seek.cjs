@@ -1294,7 +1294,8 @@ async function createNativeVideoDriver(videoEl) {
 
 // Drives a Remotion bundle the way @remotion/renderer does: evaluate the compositions, pick one,
 // switch the bundle to composition mode with its resolved props, then per frame call
-// remotion_setFrame(frame, composition, attempt) and wait until every delayRender() is released.
+// remotion_setFrame() and wait until every delayRender() is released. It takes
+// (frame, composition, attempt) up to Remotion 4.0.551 and one object from 4.0.552 on.
 // Needs the globals page-hosts.cjs sets before the bundle runs.
 function installRemotionAdapter(opts, remotionOpts) {
   if (window.__seek2mp4RemotionInstall) return window.__seek2mp4RemotionInstall;
@@ -1369,12 +1370,25 @@ function installRemotionAdapter(opts, remotionOpts) {
       await new Promise((r) => setTimeout(r, 2));
     }
     await ready(`mounting composition "${id}"`);
+    const version = /^(\d+)\.(\d+)\.(\d+)/.exec(String(window.remotion_version || ''));
+    const setFrameTakesObject = version
+      ? (version[1] - 4 || version[2] - 0 || version[3] - 552) >= 0
+      : window.remotion_setFrame.length < 2;
+    // In that form, asking for the frame that is already shown does nothing, so frame 0 would be captured
+    // before its first animation frame.
+    if (setFrameTakesObject) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Remotion composition "${id}" got no animation frame within 30 s.`)), 30000);
+        requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+      });
+    }
     if (typeof window.remotion_setMediaEnabled === 'function') window.remotion_setMediaEnabled(true, false);
     const last = meta.durationInFrames - 1;
     window.seek = (t) => {
       const f = Math.min(last, Math.max(0, Math.floor((Number(t) || 0) * meta.fps + 1e-6)));
       document.body.style.background = 'black'; // as @remotion/renderer does before each capture
-      window.remotion_setFrame(f, id, 1);
+      if (setFrameTakesObject) window.remotion_setFrame({ frame: f, videoEnabled: true, audioEnabled: false, attempt: 1 });
+      else window.remotion_setFrame(f, id, 1);
       return window.__seek2mp4RemotionSettled(`rendering frame ${f} of "${id}"`);
     };
     return { installed: true, driver: `remotion(${id})`, destroy: () => {} };

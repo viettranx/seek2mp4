@@ -44,6 +44,7 @@ let remotionHtml;
 let hyperframesHtml;
 let remotionBundleHtml;
 let remotionSameSetterHtml;
+let remotionObjectSetterHtml;
 let hfCompositionHtml;
 
 function sha256File(filePath) {
@@ -355,6 +356,20 @@ before(() => {
   remotionSameSetterHtml = path.join(tmpDir, 'remotion-same-setter', 'index.html');
   fs.mkdirSync(path.dirname(remotionSameSetterHtml), { recursive: true });
   fs.writeFileSync(remotionSameSetterHtml, sameSetter);
+
+  // The same bundle as Remotion 4.0.552 and later: remotion_setFrame takes one object, and does nothing
+  // when that frame is already on the page.
+  let objectSetter = swapOnce(fs.readFileSync(remotionBundleHtml, 'utf8'), "remotion_version = '4.0.0'", "remotion_version = '4.0.552'");
+  objectSetter = swapOnce(objectSetter, `window.remotion_setFrame = (f, comp, attempt) => {
+          if (comp !== m.compositionName || attempt !== 1) throw new Error('bad setFrame args');`,
+    `let shown = 0;
+        window.remotion_setFrame = ({ frame: f, videoEnabled, audioEnabled, attempt }) => {
+          if (videoEnabled !== true || audioEnabled !== false || attempt !== 1) throw new Error('bad setFrame args');
+          if (f === shown) return;
+          shown = f;`);
+  remotionObjectSetterHtml = path.join(tmpDir, 'remotion-object-setter', 'index.html');
+  fs.mkdirSync(path.dirname(remotionObjectSetterHtml), { recursive: true });
+  fs.writeFileSync(remotionObjectSetterHtml, objectSetter);
 
   // A HyperFrames composition as \`hyperframes init\` writes it: it registers a paused GSAP-style
   // timeline in window.__timelines without creating it (HyperFrames' runtime normally does), and
@@ -954,20 +969,25 @@ describe('seek2mp4 render integration', () => {
     }
   });
 
-  it('drives a Remotion bundle that keeps remotion_setFrame when the composition mounts', async () => {
-    const out = path.join(tmpDir, 'rb-same-setter.mp4');
-    const res = await render({
-      entry: remotionSameSetterHtml, output: out, width: W, height: H, fps: 30, duration: 0.5, workers: 1,
-      remotion: { composition: 'Swatch' }
+  for (const [name, bundle, file] of [
+    ['keeps remotion_setFrame when the composition mounts (4.0.540)', () => remotionSameSetterHtml, 'rb-same-setter.mp4'],
+    ['takes one object in remotion_setFrame (4.0.552 and later)', () => remotionObjectSetterHtml, 'rb-object-setter.mp4']
+  ]) {
+    it(`drives a Remotion bundle that ${name}`, async () => {
+      const out = path.join(tmpDir, file);
+      const res = await render({
+        entry: bundle(), output: out, width: W, height: H, fps: 30, duration: 0.5, workers: 1,
+        remotion: { composition: 'Swatch' }
+      });
+      assert.equal(res.frames, 15);
+      const decoded = decodeRgbFrames(out, W, H);
+      for (let i = 0; i < 15; i++) {
+        const [r, g, b] = sampleCenterRgb(decoded.buf, i, W, H);
+        assert.ok(Math.abs(r - (((i * 3) % 240) + 8)) <= 4 && Math.abs(g - (((i * 7) % 240) + 8)) <= 4
+          && Math.abs(b - (240 - ((i * 2) % 220))) <= 4, `bundle frame ${i}: got ${r},${g},${b}`);
+      }
     });
-    assert.equal(res.frames, 15);
-    const decoded = decodeRgbFrames(out, W, H);
-    for (let i = 0; i < 15; i++) {
-      const [r, g, b] = sampleCenterRgb(decoded.buf, i, W, H);
-      assert.ok(Math.abs(r - (((i * 3) % 240) + 8)) <= 4 && Math.abs(g - (((i * 7) % 240) + 8)) <= 4
-        && Math.abs(b - (240 - ((i * 2) % 220))) <= 4, `bundle frame ${i}: got ${r},${g},${b}`);
-    }
-  });
+  }
 
   it('drives a HyperFrames composition without its runtime: __timelines and clip windows', async () => {
     const out = path.join(tmpDir, 'hf-comp.mp4');
